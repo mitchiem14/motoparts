@@ -1,0 +1,52 @@
+version: "3.9"
+
+# LƯU Ý QUAN TRỌNG VỀ MONGODB:
+# - Service "mongo" bên dưới là MongoDB Community chạy local, dùng để demo/test nhanh
+#   toàn bộ luồng nghiệp vụ CRUD (sản phẩm, đơn hàng, giỏ hàng...).
+# - Vector Search ($vectorSearch trong aggregations.ts, Phần 2 & 4) CHỈ chạy được trên
+#   MongoDB Atlas (cụm M10+ hoặc Serverless/Flex) - KHÔNG chạy được trên MongoDB Community local.
+# - Muốn demo đầy đủ tính năng AI Chatbot/RAG, đổi biến MONGO_URI trong backend/.env
+#   trỏ thẳng tới cluster Atlas, và có thể bỏ hẳn service "mongo" ở dưới.
+
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: motoparts-backend
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    env_file:
+      - ./backend/.env
+    environment:
+      # Ghi đè MONGO_URI để trỏ vào service "mongo" cùng docker network (dùng cho demo CRUD).
+      # Xóa dòng này nếu muốn dùng thẳng MONGO_URI (Atlas) khai báo trong file .env.
+      - MONGO_URI=mongodb://mongo:27017/motobike-shop
+    depends_on:
+      - mongo
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:5000/api
+    container_name: motoparts-frontend
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+
+  mongo:
+    image: mongo:7
+    container_name: motoparts-mongo
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+
+volumes:
+  mongo_data:

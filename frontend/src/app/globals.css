@@ -1,0 +1,49 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --font-display: "Barlow Condensed", sans-serif;
+  --font-body: "Inter", sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
+}
+
+* {
+  scrollbar-color: #2e343b #14171a;
+}
+
+body {
+  background-color: #14171a;
+  color: #f4f5f6;
+  font-family: var(--font-body);
+  /* Hoa văn lưới rất mờ gợi liên tưởng lưới tản nhiệt/mâm xe - chi tiết nền tinh tế, không lấn nội dung */
+  background-image: radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.035) 1px, transparent 0);
+  background-size: 22px 22px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Focus ring rõ ràng cho điều hướng bàn phím - accessibility */
+:focus-visible {
+  outline: 2px solid #ff5a1f;
+  outline-offset: 2px;
+}
+
+/* Hiệu ứng chớp nháy con trỏ khi AI đang gõ chữ trong widget chat */
+@keyframes blink-caret {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+.typing-caret::after {
+  content: "▋";
+  display: inline-block;
+  margin-left: 2px;
+  animation: blink-caret 1s step-end infinite;
+  color: #ff5a1f;
+}

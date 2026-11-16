@@ -1,0 +1,30 @@
+{
+  "name": "product_vector_index",
+  "type": "vectorSearch",
+  "definition": {
+    "fields": [
+      {
+        "type": "vector",
+        "path": "embedding",
+        "numDimensions": 1536,
+        "similarity": "cosine"
+      },
+      {
+        "type": "filter",
+        "path": "category"
+      },
+      {
+        "type": "filter",
+        "path": "compatible_bikes.model"
+      },
+      {
+        "type": "filter",
+        "path": "price"
+      },
+      {
+        "type": "filter",
+        "path": "isActive"
+      }
+    ]
+  }
+}
