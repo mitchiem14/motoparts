@@ -4,8 +4,8 @@ import { useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Image from "next/image";
 import Link from "next/link";
-import { ShoppingCart, Minus, Plus, ArrowLeft, Gift, RotateCcw, XCircle } from "lucide-react";
-import { useMutation } from "@tanstack/react-query";
+import { ShoppingCart, Zap, Minus, Plus, ArrowLeft, Gift, RotateCcw, XCircle } from "lucide-react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useProduct } from "@/hooks/useProducts";
 import { useAuth } from "@/contexts/AuthContext";
 import { api, ApiRequestError } from "@/lib/api";
@@ -21,6 +21,7 @@ export default function ProductDetailPage() {
   const { user } = useAuth();
   const { data: product, isLoading, isError } = useProduct(params.id);
   const store = useStoreConfig();
+  const queryClient = useQueryClient();
 
   const [activeImage, setActiveImage] = useState(0);
   const [quantity, setQuantity] = useState(1);
@@ -28,11 +29,29 @@ export default function ProductDetailPage() {
 
   const addToCartMutation = useMutation({
     mutationFn: () => api.post("/cart/items", { productId: product!._id, quantity }),
-    onSuccess: () => setFeedback({ type: "success", text: "Đã thêm vào giỏ hàng!" }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["cart"] });
+      setFeedback({ type: "success", text: "Đã thêm vào giỏ hàng!" });
+    },
     onError: (err) =>
       setFeedback({
         type: "error",
         text: err instanceof ApiRequestError ? err.message : "Không thêm được vào giỏ hàng",
+      }),
+  });
+
+  // Mua ngay: thêm sản phẩm vào giỏ rồi chuyển thẳng sang trang thanh toán.
+  // Phải làm mới cache giỏ hàng TRƯỚC khi chuyển trang, nếu không trang checkout sẽ đọc giỏ cũ (staleTime 10s).
+  const buyNowMutation = useMutation({
+    mutationFn: () => api.post("/cart/items", { productId: product!._id, quantity }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["cart"] });
+      router.push("/checkout");
+    },
+    onError: (err) =>
+      setFeedback({
+        type: "error",
+        text: err instanceof ApiRequestError ? err.message : "Không thể mua ngay, vui lòng thử lại",
       }),
   });
 
@@ -184,11 +203,23 @@ export default function ProductDetailPage() {
                     setFeedback(null);
                     addToCartMutation.mutate();
                   }}
-                  disabled={outOfStock || addToCartMutation.isPending}
-                  className="flex items-center gap-2 rounded-full bg-ignition px-6 py-2.5 font-display font-bold uppercase tracking-wide text-asphalt transition hover:bg-ignition-hover disabled:cursor-not-allowed disabled:opacity-50"
+                  disabled={outOfStock || addToCartMutation.isPending || buyNowMutation.isPending}
+                  className="flex items-center gap-2 rounded-full border-2 border-ignition px-6 py-2 font-display font-bold uppercase tracking-wide text-ignition transition hover:bg-ignition/10 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <ShoppingCart size={18} />
                   {addToCartMutation.isPending ? "Đang thêm..." : "Thêm vào giỏ"}
+                </button>
+
+                <button
+                  onClick={() => {
+                    setFeedback(null);
+                    buyNowMutation.mutate();
+                  }}
+                  disabled={outOfStock || addToCartMutation.isPending || buyNowMutation.isPending}
+                  className="flex items-center gap-2 rounded-full bg-ignition px-6 py-2.5 font-display font-bold uppercase tracking-wide text-asphalt transition hover:bg-ignition-hover disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Zap size={18} />
+                  {buyNowMutation.isPending ? "Đang xử lý..." : "Mua ngay"}
                 </button>
               </div>
             )}
