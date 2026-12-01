@@ -65,30 +65,69 @@ function buildMessages(question: string, contextBlock: string, history: ChatHist
  *
  * Trả về toàn bộ text đã sinh (để lưu vào Message sau khi stream kết thúc).
  */
+// Mã lỗi tạm thời (quá tải / giới hạn tốc độ) - đáng để thử lại hoặc chuyển sang model khác
+const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
+const RETRIES_PER_MODEL = 2; // Thử lại tối đa 2 lần/model (tổng 3 lần gọi), cách nhau 1s rồi 2s
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Gọi Chat Completions và CHỜ ĐẾN KHI có response hợp lệ (HTTP 200) mới trả về.
+ * Chống lỗi 503 "high demand" của Gemini bằng 2 lớp:
+ *  1) Retry với backoff tăng dần trên cùng model (spike thường chỉ kéo dài vài giây)
+ *  2) Nếu vẫn lỗi, chuyển sang model dự phòng (GEMINI_FALLBACK_MODELS)
+ * An toàn vì lúc này CHƯA gửi token nào cho client, nên thử lại không gây trùng lặp nội dung.
+ */
+async function callChatWithRetry(messages: Array<{ role: string; content: string }>): Promise<globalThis.Response> {
+  const models = [env.gemini.chatModel, ...env.gemini.fallbackChatModels.filter((m) => m !== env.gemini.chatModel)];
+  let lastError = "";
+
+  for (const model of models) {
+    for (let attempt = 0; attempt <= RETRIES_PER_MODEL; attempt++) {
+      try {
+        const response = await fetch(CHAT_API_URL, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${env.gemini.apiKey}`,
+          },
+          body: JSON.stringify({
+            model,
+            messages,
+            stream: true,
+            temperature: 0.2, // Giữ độ sáng tạo rất thấp để bám sát dữ liệu sản phẩm, hạn chế bịa đặt
+          }),
+        });
+
+        if (response.ok && response.body) {
+          if (model !== env.gemini.chatModel) console.warn(`[RAG Engine] Đang dùng model dự phòng: ${model}`);
+          return response;
+        }
+
+        lastError = await response.text();
+        // Lỗi không tạm thời (sai key, request sai...) thì thử lại cũng vô ích -> báo lỗi ngay
+        if (!RETRYABLE_STATUS.has(response.status)) {
+          throw new Error(`Lỗi gọi Chat Completions API: ${lastError}`);
+        }
+        console.warn(`[RAG Engine] ${model} trả về ${response.status} (lần ${attempt + 1}), thử lại...`);
+      } catch (err: any) {
+        if (err.message?.startsWith("Lỗi gọi Chat Completions API")) throw err;
+        lastError = err.message; // Lỗi mạng tạm thời (timeout, reset kết nối) -> coi như có thể thử lại
+      }
+
+      if (attempt < RETRIES_PER_MODEL) await sleep(1000 * 2 ** attempt); // 1s, 2s
+    }
+  }
+
+  throw new Error(`Lỗi gọi Chat Completions API (đã thử ${models.join(", ")}): ${lastError}`);
+}
+
 async function streamLLMResponse(
   messages: Array<{ role: string; content: string }>,
   res: Response
 ): Promise<string> {
-  const response = await fetch(CHAT_API_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${env.gemini.apiKey}`,
-    },
-    body: JSON.stringify({
-      model: env.gemini.chatModel,
-      messages,
-      stream: true,
-      temperature: 0.2, // Giữ độ sáng tạo rất thấp để bám sát dữ liệu sản phẩm, hạn chế bịa đặt
-    }),
-  });
+  const response = await callChatWithRetry(messages);
 
-  if (!response.ok || !response.body) {
-    const errText = await response.text();
-    throw new Error(`Lỗi gọi Chat Completions API: ${errText}`);
-  }
-
-  const reader = response.body.getReader();
+  const reader = response.body!.getReader();
   const decoder = new TextDecoder();
   let fullText = "";
   let buffer = "";
@@ -189,7 +228,10 @@ export async function handleChatMessage(params: {
 
     // Gửi 1 câu trả lời thân thiện dưới dạng "token" bình thường - để nó HIỂN THỊ NGAY
     // trong bong bóng chat như 1 tin nhắn thật, thay vì chỉ log lỗi kỹ thuật mà người dùng không thấy gì.
-    assistantText = "Xin lỗi bạn, trợ lý AI đang gặp sự cố kỹ thuật nên chưa thể tư vấn ngay lúc này. Bạn vui lòng thử lại sau ít phút nhé!";
+    assistantText =
+      products.length > 0
+        ? "Trợ lý AI hiện đang quá tải nên mình chưa soạn được lời tư vấn chi tiết. Bạn tham khảo tạm các sản phẩm liên quan bên dưới, hoặc thử hỏi lại sau ít phút nhé!"
+        : "Xin lỗi bạn, trợ lý AI đang gặp sự cố kỹ thuật nên chưa thể tư vấn ngay lúc này. Bạn vui lòng thử lại sau ít phút nhé!";
     res.write(`event: token\ndata: ${JSON.stringify({ text: assistantText })}\n\n`);
   }
 

@@ -38,5 +38,11 @@ export const env = {
     apiKey: process.env.GEMINI_API_KEY || "",
     embeddingModel: process.env.GEMINI_EMBEDDING_MODEL || "gemini-embedding-001",
     chatModel: process.env.GEMINI_CHAT_MODEL || "gemini-2.5-flash",
+    // Danh sách model dự phòng (cách nhau dấu phẩy), tự động thử lần lượt khi model chính quá tải (503/429).
+    // Mỗi model có hạn mức riêng nên khi model chính nghẽn, model dự phòng thường vẫn chạy bình thường.
+    fallbackChatModels: (process.env.GEMINI_FALLBACK_MODELS || "gemini-2.5-flash-lite")
+      .split(",")
+      .map((m) => m.trim())
+      .filter(Boolean),
   },
 };
