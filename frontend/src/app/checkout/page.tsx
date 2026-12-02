@@ -1,23 +1,42 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Gift, Tag, X } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useCart } from "@/hooks/useCart";
+import { useProduct } from "@/hooks/useProducts";
 import { api, ApiRequestError } from "@/lib/api";
 import { formatPrice } from "@/lib/utils";
-import { Coupon, Order, OrderPreview, PaymentMethod, ShippingAddress } from "@/lib/types";
+import { CartItem, Coupon, Order, OrderPreview, PaymentMethod, ShippingAddress } from "@/lib/types";
 import { describeCouponValue } from "@/lib/careLabels";
 import { useStoreConfig } from "@/hooks/useStoreConfig";
 import { VIETNAM_PROVINCES } from "@/lib/vietnamProvinces";
 
+// useSearchParams bắt buộc nằm trong <Suspense> thì Next.js mới build được trang
 export default function CheckoutPage() {
+  return (
+    <Suspense fallback={<div className="mx-auto max-w-3xl px-4 py-16 text-center text-ink-muted">Đang tải...</div>}>
+      <CheckoutContent />
+    </Suspense>
+  );
+}
+
+function CheckoutContent() {
   const { user } = useAuth();
   const router = useRouter();
   const queryClient = useQueryClient();
-  const { data: cart, isLoading } = useCart();
+  const searchParams = useSearchParams();
+  const { data: cart, isLoading: cartLoading } = useCart();
+
+  // Chế độ "Mua ngay": /checkout?buyNow=<productId>&qty=<n> -> chỉ đặt riêng sản phẩm này, giỏ hàng giữ nguyên
+  const buyNowId = searchParams.get("buyNow") ?? "";
+  const buyNowQty = Math.max(1, Math.floor(Number(searchParams.get("qty"))) || 1);
+  const isBuyNow = !!buyNowId;
+  const buyNowBody = isBuyNow ? { buyNow: { productId: buyNowId, quantity: buyNowQty } } : {};
+  const { data: buyNowProduct, isLoading: buyNowLoading } = useProduct(buyNowId);
+  const isLoading = isBuyNow ? buyNowLoading : cartLoading;
 
   const [address, setAddress] = useState<ShippingAddress>({
     fullName: user?.name ?? "",
@@ -39,9 +58,12 @@ export default function CheckoutPage() {
 
   // Giá xem trước KHÔNG mã (backend tính, gồm phí ship và quà tặng) - nguồn số liệu duy nhất cho tóm tắt đơn
   const { data: basePreview } = useQuery({
-    queryKey: ["order-preview", cart?.items.map((i) => `${i.product._id}:${i.quantity}`).join(",")],
-    queryFn: () => api.post<OrderPreview>("/orders/preview", {}),
-    enabled: !!user && (cart?.items.length ?? 0) > 0,
+    queryKey: [
+      "order-preview",
+      isBuyNow ? `buyNow:${buyNowId}:${buyNowQty}` : cart?.items.map((i) => `${i.product._id}:${i.quantity}`).join(","),
+    ],
+    queryFn: () => api.post<OrderPreview>("/orders/preview", buyNowBody),
+    enabled: !!user && (isBuyNow ? !!buyNowProduct : (cart?.items.length ?? 0) > 0),
   });
 
   const { data: publicCoupons } = useQuery({
@@ -51,7 +73,7 @@ export default function CheckoutPage() {
   });
 
   const applyCouponMutation = useMutation({
-    mutationFn: (code: string) => api.post<OrderPreview>("/orders/preview", { couponCode: code }),
+    mutationFn: (code: string) => api.post<OrderPreview>("/orders/preview", { couponCode: code, ...buyNowBody }),
     onSuccess: (preview) => {
       setAppliedPreview(preview);
       setCouponError("");
@@ -69,6 +91,7 @@ export default function CheckoutPage() {
         paymentMethod,
         note: note || undefined,
         couponCode: appliedPreview?.couponCode || undefined,
+        ...buyNowBody,
       }),
     onSuccess: (order) => {
       // Đơn hàng tạo xong -> giỏ hàng đã được Backend xóa sạch (order.controller.ts) -> làm mới cache
@@ -90,11 +113,16 @@ export default function CheckoutPage() {
     return <div className="mx-auto max-w-3xl px-4 py-16 text-center text-ink-muted">Đang tải...</div>;
   }
 
-  const items = cart?.items ?? [];
+  // Mua ngay -> chỉ 1 dòng hàng; ngược lại -> toàn bộ giỏ hàng
+  const items: CartItem[] = isBuyNow
+    ? buyNowProduct
+      ? [{ product: buyNowProduct, quantity: buyNowQty }]
+      : []
+    : cart?.items ?? [];
   if (items.length === 0) {
     return (
       <div className="mx-auto max-w-md px-4 py-20 text-center text-ink-muted">
-        Giỏ hàng đang trống, không có gì để đặt hàng.{" "}
+        {isBuyNow ? "Không tìm thấy sản phẩm để đặt hàng." : "Giỏ hàng đang trống, không có gì để đặt hàng."}{" "}
         <a href="/products" className="text-ignition hover:underline">
           Quay lại mua sắm
         </a>
@@ -269,6 +297,11 @@ export default function CheckoutPage() {
         {/* ----- Tóm tắt đơn hàng ----- */}
         <div className="h-fit rounded-lg border border-asphalt-border bg-asphalt-surface p-4">
           <h2 className="mb-3 font-display text-lg font-bold uppercase text-ink">Đơn hàng</h2>
+          {isBuyNow && (
+            <p className="mb-3 rounded-lg bg-ignition/10 px-3 py-2 text-xs text-ink-muted">
+              Mua ngay: đơn này chỉ gồm sản phẩm bên dưới, các sản phẩm trong giỏ hàng của bạn được giữ nguyên.
+            </p>
+          )}
           <div className="flex flex-col gap-2">
             {items.map((item) => (
               <div key={item.product._id} className="flex justify-between text-sm">

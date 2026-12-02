@@ -40,20 +40,12 @@ export default function ProductDetailPage() {
       }),
   });
 
-  // Mua ngay: thêm sản phẩm vào giỏ rồi chuyển thẳng sang trang thanh toán.
-  // Phải làm mới cache giỏ hàng TRƯỚC khi chuyển trang, nếu không trang checkout sẽ đọc giỏ cũ (staleTime 10s).
-  const buyNowMutation = useMutation({
-    mutationFn: () => api.post("/cart/items", { productId: product!._id, quantity }),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["cart"] });
-      router.push("/checkout");
-    },
-    onError: (err) =>
-      setFeedback({
-        type: "error",
-        text: err instanceof ApiRequestError ? err.message : "Không thể mua ngay, vui lòng thử lại",
-      }),
-  });
+  // Mua ngay: chuyển thẳng sang trang thanh toán chỉ với sản phẩm này (không thêm vào giỏ hàng),
+  // nên đơn được tách riêng và các món đang có trong giỏ không bị tính chung.
+  function handleBuyNow() {
+    if (!product) return;
+    router.push(`/checkout?buyNow=${product._id}&qty=${quantity}`);
+  }
 
   if (isLoading) {
     return <div className="mx-auto max-w-6xl px-4 py-16 text-center text-ink-muted">Đang tải...</div>;
@@ -203,7 +195,7 @@ export default function ProductDetailPage() {
                     setFeedback(null);
                     addToCartMutation.mutate();
                   }}
-                  disabled={outOfStock || addToCartMutation.isPending || buyNowMutation.isPending}
+                  disabled={outOfStock || addToCartMutation.isPending}
                   className="flex items-center gap-2 rounded-full border-2 border-ignition px-6 py-2 font-display font-bold uppercase tracking-wide text-ignition transition hover:bg-ignition/10 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <ShoppingCart size={18} />
@@ -211,15 +203,12 @@ export default function ProductDetailPage() {
                 </button>
 
                 <button
-                  onClick={() => {
-                    setFeedback(null);
-                    buyNowMutation.mutate();
-                  }}
-                  disabled={outOfStock || addToCartMutation.isPending || buyNowMutation.isPending}
+                  onClick={handleBuyNow}
+                  disabled={outOfStock || addToCartMutation.isPending}
                   className="flex items-center gap-2 rounded-full bg-ignition px-6 py-2.5 font-display font-bold uppercase tracking-wide text-asphalt transition hover:bg-ignition-hover disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Zap size={18} />
-                  {buyNowMutation.isPending ? "Đang xử lý..." : "Mua ngay"}
+                  Mua ngay
                 </button>
               </div>
             )}

@@ -10,23 +10,52 @@ import { computePricing } from "../services/pricing.service";
 import { cancelOrder } from "../services/order.service";
 import { CUSTOMER_CANCELLABLE_STATUSES, ADMIN_CANCELLABLE_STATUSES, CONTACT_INFO } from "../config/policy";
 
-// Tính tiền hàng của giỏ hiện tại từ DỮ LIỆU TRONG DB (không tin giá do client gửi lên)
-function sumCartItems(cart: any): number {
-  return cart.items.reduce((sum: number, item: any) => {
-    const p = item.product;
+interface OrderLine {
+  product: any;
+  quantity: number;
+}
+
+interface BuyNowInput {
+  productId: string;
+  quantity: number;
+}
+
+/**
+ * Xác định các dòng hàng của đơn:
+ *  - Có buyNow  -> chỉ đúng 1 sản phẩm đó, giỏ hàng KHÔNG bị đọc hay thay đổi (đơn "Mua ngay" tách riêng)
+ *  - Không có   -> toàn bộ giỏ hàng như trước
+ * Trả về cả `cart` (null ở chế độ Mua ngay) để createOrder biết có cần dọn giỏ sau khi đặt hay không.
+ */
+async function loadOrderLines(userId: string, buyNow?: BuyNowInput): Promise<{ lines: OrderLine[]; cart: any | null }> {
+  if (buyNow) {
+    if (!mongoose.isValidObjectId(buyNow.productId)) throw ApiError.badRequest("Sản phẩm không hợp lệ");
+    const product = await Product.findById(buyNow.productId);
+    if (!product || !product.isActive) throw ApiError.badRequest("Sản phẩm không còn khả dụng");
+    if (product.stock < buyNow.quantity) throw ApiError.badRequest(`Sản phẩm "${product.name}" không đủ tồn kho`);
+    return { lines: [{ product, quantity: buyNow.quantity }], cart: null };
+  }
+
+  const cart = await Cart.findOne({ user: userId }).populate("items.product");
+  if (!cart || cart.items.length === 0) throw ApiError.badRequest("Giỏ hàng đang trống");
+  return { lines: cart.items.map((i: any) => ({ product: i.product, quantity: i.quantity })), cart };
+}
+
+// Tính tiền hàng từ DỮ LIỆU TRONG DB (không tin giá do client gửi lên)
+function sumLines(lines: OrderLine[]): number {
+  return lines.reduce((sum, line) => {
+    const p = line.product;
     if (!p) return sum;
-    return sum + (p.salePrice || p.price) * item.quantity;
+    return sum + (p.salePrice || p.price) * line.quantity;
   }, 0);
 }
 
 // POST /api/orders/preview - xem trước giá (mã giảm giá, phí ship, quà tặng) trước khi đặt hàng
 export const previewOrder = asyncHandler(async (req: Request, res: Response) => {
-  const cart = await Cart.findOne({ user: req.user!.userId }).populate("items.product");
-  if (!cart || cart.items.length === 0) throw ApiError.badRequest("Giỏ hàng đang trống");
+  const { lines } = await loadOrderLines(req.user!.userId, req.body.buyNow);
 
-  const pricing = await computePricing(sumCartItems(cart), req.body.couponCode);
-  const productGifts = cart.items
-    .map((i: any) => i.product?.gift)
+  const pricing = await computePricing(sumLines(lines), req.body.couponCode);
+  const productGifts = lines
+    .map((l) => l.product?.gift)
     .filter((g: string | undefined): g is string => !!g);
 
   res.json({
@@ -44,12 +73,11 @@ export const previewOrder = asyncHandler(async (req: Request, res: Response) => 
   });
 });
 
-// POST /api/orders - tạo đơn hàng từ giỏ hàng hiện tại (transaction để đảm bảo toàn vẹn tồn kho)
+// POST /api/orders - tạo đơn hàng từ giỏ hàng (hoặc từ 1 sản phẩm "Mua ngay"), dùng transaction để đảm bảo toàn vẹn tồn kho
 export const createOrder = asyncHandler(async (req: Request, res: Response) => {
-  const { shippingAddress, paymentMethod, note, couponCode } = req.body;
+  const { shippingAddress, paymentMethod, note, couponCode, buyNow } = req.body;
 
-  const cart = await Cart.findOne({ user: req.user!.userId }).populate("items.product");
-  if (!cart || cart.items.length === 0) throw ApiError.badRequest("Giỏ hàng đang trống");
+  const { lines, cart } = await loadOrderLines(req.user!.userId, buyNow);
 
   const session = await mongoose.startSession();
   try {
@@ -60,30 +88,30 @@ export const createOrder = asyncHandler(async (req: Request, res: Response) => {
 
     // Kiểm tra và trừ tồn kho từng sản phẩm trong transaction -
     // nếu 1 sản phẩm hết hàng, toàn bộ đơn hàng bị rollback, không tạo đơn hàng dở dang.
-    for (const cartItem of cart.items) {
-      const product = cartItem.product as any;
+    for (const line of lines) {
+      const product = line.product as any;
       if (!product || !product.isActive) {
         throw ApiError.badRequest(`Sản phẩm "${product?.name || "?"}" không còn khả dụng`);
       }
-      if (product.stock < cartItem.quantity) {
+      if (product.stock < line.quantity) {
         throw ApiError.badRequest(`Sản phẩm "${product.name}" không đủ tồn kho`);
       }
 
       const price = product.salePrice || product.price;
-      itemsPrice += price * cartItem.quantity;
+      itemsPrice += price * line.quantity;
 
       orderItems.push({
         product: product._id,
         name: product.name,
         image: product.images[0] || "",
         price,
-        quantity: cartItem.quantity,
+        quantity: line.quantity,
         gift: product.gift || "",
       });
 
       await Product.updateOne(
         { _id: product._id },
-        { $inc: { stock: -cartItem.quantity, soldCount: cartItem.quantity } },
+        { $inc: { stock: -line.quantity, soldCount: line.quantity } },
         { session }
       );
     }
@@ -129,9 +157,11 @@ export const createOrder = asyncHandler(async (req: Request, res: Response) => {
       { session }
     );
 
-    // Xóa giỏ hàng sau khi đặt hàng thành công
-    cart.items = [];
-    await cart.save({ session });
+    // Đặt từ giỏ hàng thì xóa giỏ sau khi thành công; đơn "Mua ngay" giữ nguyên giỏ hàng của khách
+    if (cart) {
+      cart.items = [];
+      await cart.save({ session });
+    }
 
     await session.commitTransaction();
     res.status(201).json({ success: true, data: order });

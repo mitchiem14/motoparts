@@ -1,5 +1,13 @@
 import { z } from "zod";
 
+// "Mua ngay": đặt riêng 1 sản phẩm, KHÔNG đụng tới giỏ hàng. Có trường này thì bỏ qua giỏ hàng.
+const buyNowSchema = z
+  .object({
+    productId: z.string().min(1),
+    quantity: z.number().int().positive().max(999),
+  })
+  .optional();
+
 export const createOrderSchema = z.object({
   body: z.object({
     shippingAddress: z.object({
@@ -13,12 +21,14 @@ export const createOrderSchema = z.object({
     paymentMethod: z.enum(["cod", "vnpay", "momo", "bank_transfer"]),
     note: z.string().optional(),
     couponCode: z.string().trim().max(30).optional(),
+    buyNow: buyNowSchema,
   }),
 });
 
 export const previewOrderSchema = z.object({
   body: z.object({
     couponCode: z.string().trim().max(30).optional(),
+    buyNow: buyNowSchema,
   }),
 });
 
