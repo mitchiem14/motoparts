@@ -3,7 +3,9 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { Plus, Trash2 } from "lucide-react";
+import Image from "next/image";
+import { useQueryClient } from "@tanstack/react-query";
+import { Plus, Trash2, X } from "lucide-react";
 import { useCategories } from "@/hooks/useCategories";
 import { api, uploadFiles, ApiRequestError } from "@/lib/api";
 import { compressImage } from "@/lib/compressImage";
@@ -15,6 +17,7 @@ interface Props {
 
 export function ProductForm({ initialProduct }: Props) {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { data: categories } = useCategories();
   const isEdit = !!initialProduct;
 
@@ -38,6 +41,8 @@ export function ProductForm({ initialProduct }: Props) {
   const [bikes, setBikes] = useState<CompatibleBike[]>(
     initialProduct?.compatible_bikes?.length ? initialProduct.compatible_bikes : [{ brand: "", model: "" }]
   );
+  const [existingImages, setExistingImages] = useState<string[]>(initialProduct?.images ?? []);
+  const [removingUrl, setRemovingUrl] = useState<string | null>(null);
   const [files, setFiles] = useState<File[]>([]);
   const [compressing, setCompressing] = useState(false);
   const [error, setError] = useState("");
@@ -67,6 +72,24 @@ export function ProductForm({ initialProduct }: Props) {
       setFiles(compressed);
     } finally {
       setCompressing(false);
+    }
+  }
+
+  // Xóa 1 ảnh đã có của sản phẩm - xóa ngay (không đợi bấm Cập nhật)
+  async function handleRemoveImage(url: string) {
+    if (!initialProduct) return;
+    if (!window.confirm("Xóa ảnh này khỏi sản phẩm?")) return;
+    setError("");
+    setRemovingUrl(url);
+    try {
+      await api.delete(`/products/${initialProduct._id}/images?url=${encodeURIComponent(url)}`);
+      setExistingImages((prev) => prev.filter((u) => u !== url));
+      queryClient.invalidateQueries({ queryKey: ["product"] });
+      queryClient.invalidateQueries({ queryKey: ["products"] });
+    } catch (err) {
+      setError(err instanceof ApiRequestError ? err.message : "Không xóa được ảnh, vui lòng thử lại");
+    } finally {
+      setRemovingUrl(null);
     }
   }
 
@@ -302,8 +325,36 @@ export function ProductForm({ initialProduct }: Props) {
             {(files.reduce((sum, f) => sum + f.size, 0) / 1024 / 1024).toFixed(1)}MB)
           </p>
         )}
-        {isEdit && initialProduct!.images.length > 0 && (
-          <p className="mt-1 text-xs text-ink-faint">Sản phẩm hiện có {initialProduct!.images.length} ảnh.</p>
+        {isEdit && existingImages.length > 0 && (
+          <div className="mt-3">
+            <p className="mb-2 text-xs text-ink-faint">
+              Ảnh hiện có ({existingImages.length}) - ảnh đầu tiên là ảnh đại diện. Bấm dấu X để xóa.
+            </p>
+            <div className="flex flex-wrap gap-3">
+              {existingImages.map((url, i) => (
+                <div
+                  key={url}
+                  className="group relative h-24 w-24 overflow-hidden rounded-lg border border-asphalt-border bg-asphalt-surface"
+                >
+                  <Image src={url} alt={`Ảnh ${i + 1}`} fill className="object-cover" sizes="96px" />
+                  {i === 0 && (
+                    <span className="absolute bottom-0 left-0 right-0 bg-black/60 py-0.5 text-center text-[10px] text-white">
+                      Ảnh chính
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveImage(url)}
+                    disabled={removingUrl === url}
+                    aria-label="Xóa ảnh này"
+                    className="absolute right-1 top-1 rounded-full bg-black/70 p-1 text-white transition hover:bg-red-500 disabled:opacity-50"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
         )}
       </div>
 

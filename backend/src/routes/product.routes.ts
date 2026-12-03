@@ -6,6 +6,7 @@ import {
   updateProduct,
   deleteProduct,
   attachProductImages,
+  removeProductImage,
 } from "../controllers/product.controller";
 import { protect, authorize } from "../middlewares/auth.middleware";
 import { validate } from "../middlewares/validate.middleware";
@@ -23,5 +24,6 @@ router.post("/", protect, authorize("admin"), validate(createProductSchema), cre
 router.patch("/:id", protect, authorize("admin"), validate(updateProductSchema), updateProduct);
 router.delete("/:id", protect, authorize("admin"), deleteProduct);
 router.patch("/:id/images", protect, authorize("admin"), uploadProductImages, attachProductImages);
+router.delete("/:id/images", protect, authorize("admin"), removeProductImage);
 
 export default router;

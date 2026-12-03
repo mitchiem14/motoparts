@@ -4,6 +4,8 @@ import { asyncHandler } from "../utils/asyncHandler";
 import { ApiError } from "../utils/ApiError";
 import { filterByBikeAndBudget } from "../services/product-query.service";
 import { slugify } from "../utils/slugify";
+import cloudinary from "../config/cloudinary";
+import Order from "../models/Order.model";
 
 // GET /api/products - danh sách sản phẩm có lọc theo dòng xe + ngân sách (dùng lại Phần 2)
 export const listProducts = asyncHandler(async (req: Request, res: Response) => {
@@ -81,4 +83,46 @@ export const attachProductImages = asyncHandler(async (req: Request, res: Respon
   if (!product) throw ApiError.notFound("Không tìm thấy sản phẩm");
 
   res.json({ success: true, data: product });
+});
+
+// Lấy public_id Cloudinary từ URL, ví dụ
+// https://res.cloudinary.com/xxx/image/upload/v123/motobike-shop/products/abc.jpg -> motobike-shop/products/abc
+function cloudinaryPublicId(url: string): string | null {
+  const match = url.match(/\/upload\/(?:v\d+\/)?(motobike-shop\/products\/.+)\.[a-z0-9]+$/i);
+  return match ? match[1] : null;
+}
+
+// DELETE /api/products/:id/images?url=<URL ảnh> - chỉ Admin, xóa 1 ảnh khỏi sản phẩm
+export const removeProductImage = asyncHandler(async (req: Request, res: Response) => {
+  const url = typeof req.query.url === "string" ? req.query.url : "";
+  if (!url) throw ApiError.badRequest("Thiếu đường dẫn ảnh cần xóa");
+
+  const product = await Product.findOneAndUpdate(
+    { _id: req.params.id, images: url },
+    { $pull: { images: url } },
+    { new: true }
+  );
+  if (!product) throw ApiError.notFound("Không tìm thấy ảnh này trong sản phẩm");
+
+  // Chỉ xóa file thật trên Cloudinary khi KHÔNG còn nơi nào dùng tới nó:
+  //  - đơn hàng cũ lưu sẵn URL ảnh (xóa file sẽ làm ảnh trong lịch sử đơn bị vỡ)
+  //  - sản phẩm khác dùng chung cùng URL
+  const publicId = cloudinaryPublicId(url);
+  let fileDeleted = false;
+  if (publicId) {
+    const [usedByOrder, usedByOtherProduct] = await Promise.all([
+      Order.exists({ "items.image": url }),
+      Product.exists({ images: url, _id: { $ne: product._id } }),
+    ]);
+    if (!usedByOrder && !usedByOtherProduct) {
+      try {
+        await cloudinary.uploader.destroy(publicId);
+        fileDeleted = true;
+      } catch (err: any) {
+        console.error("[Product] Xóa ảnh trên Cloudinary thất bại:", err.message); // Đã gỡ khỏi sản phẩm nên không báo lỗi cho admin
+      }
+    }
+  }
+
+  res.json({ success: true, data: product, fileDeleted });
 });
